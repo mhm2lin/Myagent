@@ -14,17 +14,18 @@ from agentchat.services.memory.client import memory_client
 from agentchat.utils.common import count_tokens_usage
 from agentchat.utils.contexts import set_user_id_context, set_agent_name_context
 from agentchat.utils.helpers import build_completion_system_prompt, build_completion_user_input
+from agentchat.services.observability.langfuse_client import langfuse_observer
 
 router = APIRouter(tags=["Completion"])
 
-@router.post("/completion", description="对话接口")
+@router.post("/completion", description="对话接口")    
 async def completion(
     *,
     req: CompletionReq,
     login_user: UserPayload = Depends(get_login_user)
 ):
     """
-    实时对话接口（SSE流式）
+    实时对话接口（SSE流式）     
     """
 
     # Agent 初始化
@@ -77,45 +78,95 @@ async def completion(
         HumanMessage(content=user_input),
     ]
 
+    prompt_observability = {
+        "short_history_count": len(short_history),
+        "history_summary_length": len(history_summary or ""),
+        "long_memory_enabled": agent_config.enable_memory,
+        "long_memory_length": len(long_memory or "") if long_memory else 0,
+        "system_prompt_length": len(system_prompt),
+        "user_input_length": len(user_input),
+        "message_count": len(messages),
+    }
+
+    trace_metadata = {
+        "dialog_id": req.dialog_id,
+        "agent_name": agent_config.name,
+        "enable_memory": agent_config.enable_memory,
+        "mcp_count": len(agent_config.mcp_ids or []),
+        "tool_count": len(agent_config.tool_ids or []),
+        "knowledge_count": len(agent_config.knowledge_ids or []),
+    }
+
     # 事件 & 流式响应
     events: list = []
 
     async def stream():
         response_content = " "
-        try:
-            async for event in chat_agent.astream(messages):
+        # SSE 在 HTTP 返回后才开始执行，因此 Trace 放在 stream() 内
+        with langfuse_observer.trace(
+            name="completion",
+            user_id=login_user.user_id,
+            session_id=req.dialog_id,
+            input={"user_input": raw_input, "file_url": req.file_url},
+            metadata=trace_metadata,
+        ):
+            with langfuse_observer.span(
+                name="build_prompt",
+                input=prompt_observability,
+            ):
+                pass
 
-                if event.get("type") == "response_chunk":
-                    chunk = event["data"].get("chunk", "")
-                    response_content += chunk
-                else:
-                    events.append(event)
+            try:
+                with langfuse_observer.span(
+                    name="agent.stream",
+                    input={"message_count": len(messages)},
+                ):
+                    async for event in chat_agent.astream(messages):
+                        if event.get("type") == "response_chunk":
+                            chunk = event["data"].get("chunk", "")
+                            response_content += chunk
+                        else:
+                            events.append(event)
 
-                yield f"data: {json.dumps(event)}\n\n"
+                        yield f"data: {json.dumps(event)}\n\n"
 
-        finally:
-            if agent_config.enable_memory:
-                await memory_client.add(
-                    messages=[
-                        {"role": "user", "content": raw_input},
-                        {"role": "assistant", "content": response_content}
-                    ],
-                    run_id=req.dialog_id
+            finally:
+                langfuse_observer.update_current_trace(
+                    output={
+                        "assistant_response": response_content,
+                        "events_count": len(events),
+                        "response_length": len(response_content),
+                    },
+                    metadata={"status": "completed"},
                 )
 
-            await HistoryService.save_chat_history(
-                role="assistant",
-                content=response_content,
-                events=events,
-                dialog_id=req.dialog_id,
-                token_usage=count_tokens_usage(response_content),
-                memory_enable=agent_config.enable_memory
-            )
+                if agent_config.enable_memory:
+                    with langfuse_observer.span(name="memory.add"):
+                        await memory_client.add(
+                            messages=[
+                                {"role": "user", "content": raw_input},
+                                {"role": "assistant", "content": response_content}
+                            ],
+                            run_id=req.dialog_id
+                        )
 
-            await DialogService.update_dialog_summary(
-                dialog_id=req.dialog_id,
-                user_id=login_user.user_id,
-            )
+                with langfuse_observer.span(name="history.save_assistant"):
+                    await HistoryService.save_chat_history(
+                        role="assistant",
+                        content=response_content,
+                        events=events,
+                        dialog_id=req.dialog_id,
+                        token_usage=count_tokens_usage(response_content),
+                        memory_enable=agent_config.enable_memory
+                    )
+
+                with langfuse_observer.span(name="dialog.update_summary"):
+                    await DialogService.update_dialog_summary(
+                        dialog_id=req.dialog_id,
+                        user_id=login_user.user_id,
+                    )
+
+                langfuse_observer.flush()
 
     # 用户消息先落库
     await HistoryService.save_chat_history(

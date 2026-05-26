@@ -9,8 +9,8 @@ server:
 # 数据库配置：MySQL (请根据实际配置更改 endpoint)
 # 格式：mysql+pymysql://<user>:<password>@<host>:<port>/<database>
 mysql:
-  endpoint: "mysql+pymysql://root:123456@localhost:3306/agentchat" # 同步连接配置
-  async_endpoint: "mysql+aiomysql://root:123456@localhost:3306/agentchat" # 异步连接配置
+  endpoint: "mysql+pymysql://agentchat:agentchat123@localhost:3306/agentchat" # 同步连接配置
+  async_endpoint: "mysql+aiomysql://agentchat:agentchat123@localhost:3306/agentchat" # 异步连接配置
 
 # 缓存配置：Redis
 redis:
@@ -20,9 +20,9 @@ redis:
 multi_models:
   # 对话模型配置
   conversation_model:
-    api_key: "sk-fc40dd0604f04142a******"
-    base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
-    model_name: "qwen-plus"
+    api_key: "sk-qchoslfeohapkjvawxaqskpqqlgsyogbaeglmlsdvakmvhyz"
+    base_url: "https://api.siliconflow.cn/v1"
+    model_name: "Qwen/Qwen2.5-32B-Instruct"
   # 工具调用/Function Call 模型配置
   tool_call_model:
     api_key: "sk-fc40dd0604f04142a******"
@@ -40,7 +40,7 @@ multi_models:
     model_name: "wanx2.0-t2i-turbo"
   # 多模态 (视觉) 模型配置
   qwen_vl:
-    api_key: "sk-fc40dd0604f04142a******"
+    api_key: "sk-qchoslfeohapkjvawxaqskpqqlgsyogbaeglmlsdvakmvhyz"
     base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
     model_name: "qwen-vl-plus"
 
@@ -48,7 +48,7 @@ multi_models:
   embedding:
     api_key: "sk-fc40dd0604f04142a******"
     base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
-    model_name: "text-embedding-v4"
+    model_name: "BAAI/bge-m3"
 
   # Rerank 模型配置 (用于重排序召回结果)
   rerank:
@@ -130,17 +130,19 @@ default_config:
 
 # 扩展功能：微信配置 (不添加也可正常运行)
 wechat_config:
-  token: "LiangTian"
-  app_id: "wxf768871******"
-  secret: "063c4df15544235abd9******"
+  token: "meihangming"
+  app_id: "wx38cd00c76cd50d5f"
+  secret: "c024dfec5e0c29c086b90fe867951dfd"
 
-# 追踪工具 Langfuse 配置 (目前版本可能未应用)
+# 追踪工具 Langfuse 配置 (MVP 可观测)
 langfuse:
-  trace_name: "agentchat"
+  enabled: true
+  trace_name: "agentchat-mvp"
   host: "https://cloud.langfuse.com"
-  public_key: "pk-lf-q3e80e5f-da6d-40cb-8bc1-******" # Langfuse 公钥
-  secret_key: "sk-lf-q3e80e5f-da6d-40cb-8bc1-******" # Langfuse 私钥
-  user_id: "LiangTian" # 用户 ID
+  max_text_length: 4000
+  public_key: "pk-lf-1e9c0237-2115-47be-b1cd-4b43508d4597" # Langfuse 公钥
+  secret_key: "sk-lf-c10dddd3-2759-435e-b5c5-d19c3b796112" # Langfuse 私钥
+  user_id: "meihangming" # 用户 ID
 
 # 接口白名单路径
 whitelist_paths: ["/mcp/*"]
