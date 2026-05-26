@@ -4,6 +4,9 @@ import sys
 import time
 import glob
 import platform
+import re
+import shutil
+import socket
 
 # --- 路径设置 ---
 # SCRIPT_DIR: .../AgentChat/scripts
@@ -15,11 +18,125 @@ BASE_DIR = os.path.join(PROJECT_ROOT, "src")
 
 BACKEND_DIR = os.path.join(BASE_DIR, "backend")
 FRONTEND_DIR = os.path.join(BASE_DIR, "frontend")
+BACKEND_CONFIG = os.path.join(BACKEND_DIR, "agentchat", "config.yaml")
 
 # 系统判断
 IS_WINDOWS = platform.system() == 'Windows'
 
 processes = []
+
+
+def read_config():
+    if not os.path.exists(BACKEND_CONFIG):
+        return ""
+
+    with open(BACKEND_CONFIG, "r", encoding="utf-8") as f:
+        return f.read()
+
+
+def read_storage_mode(default="minio"):
+    content = read_config()
+    match = re.search(r'^storage:\s*\n(?P<body>(?:^[ ]{2}.+\n?)*)', content, re.MULTILINE)
+    if not match:
+        return default
+
+    mode_match = re.search(r'^[ ]{2}mode:\s*["\']?([^"\'\n#]+)', match.group("body"), re.MULTILINE)
+    return mode_match.group(1).strip() if mode_match else default
+
+
+def read_minio_value(key, default=None):
+    """Read a simple scalar value from the storage.minio config block."""
+    content = read_config()
+    match = re.search(
+        r'^[ ]{2}minio:\s*\n(?P<body>(?:^[ ]{4}.+\n?)*)',
+        content,
+        re.MULTILINE,
+    )
+    if not match:
+        return default
+
+    value_match = re.search(
+        rf'^[ ]{{4}}{re.escape(key)}:\s*["\']?([^"\'\n#]+)',
+        match.group("body"),
+        re.MULTILINE,
+    )
+    return value_match.group(1).strip() if value_match else default
+
+
+def is_tcp_open(host, port, timeout=1):
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def find_minio_executable():
+    minio_cmd = shutil.which("minio")
+    if minio_cmd:
+        return minio_cmd
+
+    home_minio = os.path.expanduser("~/minio")
+    if os.path.exists(home_minio):
+        return home_minio
+
+    if IS_WINDOWS:
+        home_minio_exe = os.path.expanduser("~/minio.exe")
+        if os.path.exists(home_minio_exe):
+            return home_minio_exe
+
+    return None
+
+
+def start_minio_if_needed():
+    """Start local MinIO before backend when config uses MinIO storage."""
+    storage_mode = read_storage_mode("minio")
+    if storage_mode != "minio":
+        print("ℹ️ 当前 storage.mode 不是 minio，跳过 MinIO 启动。")
+        return
+
+    endpoint = read_minio_value("endpoint", "127.0.0.1:9000")
+    host, _, port_text = endpoint.partition(":")
+    port = int(port_text or "9000")
+
+    if is_tcp_open(host, port):
+        print(f"✅ MinIO 已在 {endpoint} 运行。")
+        return
+
+    minio_exe = find_minio_executable()
+    if not minio_exe:
+        print("❌ 未找到 MinIO 可执行文件，请先安装 MinIO 或把 minio 加入 PATH。")
+        print("   WSL 示例：wget https://dl.min.io/server/minio/release/linux-amd64/minio -O ~/minio && chmod +x ~/minio")
+        sys.exit(1)
+
+    access_key = read_minio_value("access_key_id", "minioadmin")
+    secret_key = read_minio_value("access_key_secret", "minioadmin")
+    data_dir = os.path.expanduser("~/minio-data")
+    os.makedirs(data_dir, exist_ok=True)
+
+    env = os.environ.copy()
+    env["MINIO_ROOT_USER"] = access_key
+    env["MINIO_ROOT_PASSWORD"] = secret_key
+
+    print(f"🚀 [Step 2] 启动 MinIO ({endpoint})...")
+    minio_process = subprocess.Popen(
+        [minio_exe, "server", data_dir, "--address", f":{port}", "--console-address", ":9001"],
+        env=env,
+        shell=False
+    )
+    processes.append(minio_process)
+
+    for _ in range(20):
+        if minio_process.poll() is not None:
+            print("❌ MinIO 启动失败。")
+            sys.exit(1)
+        if is_tcp_open(host, port):
+            print(f"✅ MinIO 已启动，控制台地址：http://localhost:9001")
+            return
+        time.sleep(0.5)
+
+    print("❌ MinIO 启动超时。")
+    sys.exit(1)
 
 
 def install_dependencies():
@@ -54,10 +171,12 @@ def install_dependencies():
 
 
 def start_services():
-    """第二步 & 第三步：并发启动后端和前端"""
+    """启动 MinIO、后端和前端"""
     try:
+        start_minio_if_needed()
+
         # --- 启动后端 ---
-        print(f"🚀 [Step 2] 启动后端 (cwd: {BACKEND_DIR})...")
+        print(f"🚀 [Step 3] 启动后端 (cwd: {BACKEND_DIR})...")
         if not os.path.exists(BACKEND_DIR):
             print(f"❌ 错误：找不到后端目录 {BACKEND_DIR}")
             return
@@ -72,7 +191,7 @@ def start_services():
         time.sleep(2)
 
         # --- 启动前端 ---
-        print(f"🚀 [Step 3] 启动前端 (cwd: {FRONTEND_DIR})...")
+        print(f"🚀 [Step 4] 启动前端 (cwd: {FRONTEND_DIR})...")
         if not os.path.exists(FRONTEND_DIR):
             print(f"❌ 错误：找不到前端目录 {FRONTEND_DIR}")
             return
